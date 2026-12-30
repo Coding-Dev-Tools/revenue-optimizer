@@ -6,19 +6,65 @@ Console reports, JSON export, CSV export, executive summary, monthly action plan
 import csv
 import json
 import os
+import sys
 from datetime import datetime
 
 
-def _bar(value, max_val, width=30):
-    """ASCII bar chart element."""
-    if max_val <= 0:
-        return ""
-    filled = int((value / max_val) * width)
-    return "█" * filled + "░" * (width - filled)
+def _write_line(text):
+    """Write one user-facing console line without suppressing lint."""
+    sys.stdout.write(text + "\n")
 
 
-def _priority_icon(p):
-    return {"critical": "🔴", "high": "🟠", "medium": "🟡", "low": "🟢"}.get(p, "⚪")
+MODEL_LABEL = "Modeled estimate, not realized revenue."
+REPORT_NOTES = (
+    "Revenue Optimizer report interpretation\n"
+    "Projected gains, opportunity scores and action-plan totals are model estimates, "
+    "not realized revenue, cash receipts or guarantees.\n"
+    "Annual gain is the monthly modeled gain multiplied by 12. "
+    "Opportunity gains may overlap or rely on assumptions.\n"
+    "Estimated baseline uses averages across the distinct observed days for each "
+    "channel, extrapolated to 30 days; gaps are not filled. "
+    "SEO baseline uses a clicks-times-CPC-times-0.05 proxy, not observed revenue. "
+    "Other channel baselines rely on supplied inputs, not verified cash receipts.\n"
+    "Daily revenue values in the JSON export are rounded to cents for display. "
+    "The monthly baseline is calculated before daily rounding.\n"
+)
+
+
+def _existing_report_notes_match(path, content):
+    """Reuse an existing regular file only when its bytes already match."""
+    if not os.path.lexists(path):
+        return False
+    if os.path.islink(path) or not os.path.isfile(path):
+        raise FileExistsError(f"Report notes destination is not a regular file: {path}")
+    with open(path, "rb") as f:
+        if f.read(len(content) + 1) != content:
+            raise FileExistsError(f"Report notes destination has different content: {path}")
+    return True
+
+
+def _prepare_report_notes(output_paths):
+    """Check all note destinations before creating any or replacing reports."""
+    content = REPORT_NOTES.encode("utf-8")
+    output_paths = list(output_paths)
+    paths = [f"{path}.notes.txt" for path in output_paths]
+    destinations = [*output_paths, *paths]
+    normalized = [os.path.normcase(os.path.realpath(path)) for path in destinations]
+    if len(set(normalized)) != len(normalized):
+        raise FileExistsError("Report and notes destinations must be distinct")
+    for path in paths:
+        _existing_report_notes_match(path, content)
+    for path in paths:
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        if _existing_report_notes_match(path, content):
+            continue
+        try:
+            with open(path, "xb") as f:
+                f.write(content)
+        except FileExistsError:
+            # A concurrent creator may have won. Never replace its bytes.
+            if not _existing_report_notes_match(path, content):
+                raise
 
 
 class Reporter:
@@ -30,44 +76,41 @@ class Reporter:
     def console_report(self, top_n=15):
         """Print prioritized opportunity table with ASCII charts."""
         opps = self.opt.get_top(top_n)
+        _write_line("Opportunity estimates (not realized revenue)")
         if not opps:
+            _write_line("No opportunities found in the supplied data.")
             return
-
         max_roi = max(o.roi_score for o in opps)
-
-        # Channel summaries
-        for _ch, s in sorted(self.opt.summaries.items(), key=lambda x: -x[1].total_potential_gain):
-            s.top_opportunity.title[:35] if s.top_opportunity else "N/A"
-
-        # Opportunity table
-
-        for _i, opp in enumerate(opps, 1):
-            f"{_priority_icon(opp.priority.value)} {opp.priority.value}"
-            _bar(opp.roi_score, max_roi, 15)
-
-        # Revenue impact chart
-        sum(o.revenue_gain_monthly for o in opps)
-        by_channel = {}
-        for o in opps:
-            by_channel.setdefault(o.channel.value, 0)
-            by_channel[o.channel.value] += o.revenue_gain_monthly
-        for _ch, gain in sorted(by_channel.items(), key=lambda x: -x[1]):
-            _bar(gain, max(by_channel.values()), 35)
+        for ch, summary in sorted(self.opt.summaries.items(), key=lambda x: -x[1].total_potential_gain):
+            _write_line(f"{ch.value}: {summary.opportunity_count} opportunities; "
+                  f"estimated monthly potential ${summary.total_potential_gain:,.2f}")
+        for i, opp in enumerate(opps, 1):
+            filled = int(max(0, opp.roi_score) / max(max_roi, 0.01) * 15)
+            chart = "#" * filled + "." * (15 - filled)
+            _write_line(f"{i}. [{opp.channel.value}] {opp.title} | "
+                  f"priority {opp.priority.value} | ROI {opp.roi_score:.2f} [{chart}] | "
+                  f"estimated monthly gain ${opp.revenue_gain_monthly:,.2f}")
+        _write_line(f"Estimated monthly gain for shown opportunities: ${sum(o.revenue_gain_monthly for o in opps):,.2f}")
 
     def executive_summary(self):
         """High-level revenue impact projection."""
-        sim = self.opt.simulate()
+        self.simulate_report()
+        for i, opp in enumerate(self.opt.get_top(5), 1):
+            _write_line(f"Next action {i}: {opp.title}")
 
-        for _i, proj in enumerate(sim.monthly_projections):
-            _bar(proj, sim.optimized_monthly, 30)
-
-        # Top 5 action items
-        top5 = self.opt.get_top(5)
-        for _i, _o in enumerate(top5, 1):
-            pass
+    def export_reports(self, *, json_path=None, csv_path=None):
+        """Preflight all requested note companions, then write the reports."""
+        _prepare_report_notes(path for path in (json_path, csv_path) if path is not None)
+        if json_path is not None:
+            self._export_json(json_path)
+        if csv_path is not None:
+            self._export_csv(csv_path)
 
     def export_json(self, output_path):
         """Export full opportunity data with action plans."""
+        self.export_reports(json_path=output_path)
+
+    def _export_json(self, output_path):
         plans = self.opt.generate_monthly_plan()
         data = {
             "generated": datetime.now().isoformat(),
@@ -83,7 +126,7 @@ class Reporter:
 
         for ch, s in self.opt.summaries.items():
             data["summary"]["channels"][ch.value] = {
-                "avg_daily_revenue": s.avg_daily_revenue,
+                "avg_daily_revenue": round(s.avg_daily_revenue, 2),
                 "opportunity_count": s.opportunity_count,
                 "total_potential_gain": s.total_potential_gain
             }
@@ -93,7 +136,7 @@ class Reporter:
                 "id": opp.id,
                 "channel": opp.channel.value,
                 "title": opp.title,
-                "description": opp.description,
+                "description": f"{MODEL_LABEL} {opp.description}",
                 "current_value": opp.current_value,
                 "projected_value": opp.projected_value,
                 "revenue_gain_monthly": opp.revenue_gain_monthly,
@@ -122,6 +165,9 @@ class Reporter:
 
     def export_csv(self, output_path):
         """Export opportunities as CSV spreadsheet."""
+        self.export_reports(csv_path=output_path)
+
+    def _export_csv(self, output_path):
         os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
         fields = [
             "id", "channel", "title", "description", "current_value",
@@ -136,7 +182,7 @@ class Reporter:
                     "id": opp.id,
                     "channel": opp.channel.value,
                     "title": opp.title,
-                    "description": opp.description,
+                    "description": f"{MODEL_LABEL} {opp.description}",
                     "current_value": opp.current_value,
                     "projected_value": opp.projected_value,
                     "revenue_gain_monthly": opp.revenue_gain_monthly,
@@ -149,33 +195,26 @@ class Reporter:
 
     def monthly_action_plan(self):
         """Print week-by-week optimization tasks."""
+        _write_line("Monthly action plan (estimates, not realized revenue)")
         plans = self.opt.generate_monthly_plan()
-
-        total_hours = 0
-        total_gain = 0
-
         for plan in plans:
-
+            _write_line(f"Week {plan.week}: {plan.estimated_hours:g} estimated hours; "
+                  f"estimated monthly gain ${plan.projected_revenue_gain:,.2f}")
             if not plan.opportunities:
-                continue
-
-            for _i, opp in enumerate(plan.opportunities, 1):
-                for _step in opp.action_steps[:3]:
-                    pass
-                if len(opp.action_steps) > 3:
-                    pass
-
-            total_hours += plan.estimated_hours
-            total_gain += plan.projected_revenue_gain
+                _write_line("  No opportunities scheduled.")
+            for opp in plan.opportunities:
+                _write_line(f"  {opp.title}")
+                for step in opp.action_steps:
+                    _write_line(f"    - {step}")
 
     def simulate_report(self, top_n=None):
         """Print simulation results."""
         sim = self.opt.simulate(top_n)
-
-        max_proj = max(sim.monthly_projections) if sim.monthly_projections else 1
-        for _i, proj in enumerate(sim.monthly_projections):
-            _bar(proj, max_proj, 35)
-            proj - sim.baseline_monthly
-
-        # Cumulative gain
-        sum(p - sim.baseline_monthly for p in sim.monthly_projections)
+        _write_line("Revenue simulation (model estimates, not realized revenue)")
+        _write_line(f"Opportunities modeled: {sim.opportunities_applied}")
+        _write_line(f"Modeled monthly baseline: ${sim.baseline_monthly:,.2f}")
+        _write_line(f"Modeled monthly gain at full adoption: ${sim.gain_monthly:,.2f}")
+        _write_line(f"Modeled monthly revenue at full adoption: ${sim.optimized_monthly:,.2f}")
+        for i, proj in enumerate(sim.monthly_projections, 1):
+            _write_line(f"Month {i}: ${proj:,.2f} (modeled revenue)")
+        _write_line(f"Modeled cumulative gain: ${sum(p - sim.baseline_monthly for p in sim.monthly_projections):,.2f}")

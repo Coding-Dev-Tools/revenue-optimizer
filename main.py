@@ -78,16 +78,14 @@ def cmd_report(args):
         reporter.console_report(top_n=args.top or 15)
         reporter.executive_summary()
 
-    if fmt in ("json", "all"):
-        path = os.path.join(output_dir, "optimization_report.json")
-        reporter.export_json(path)
-
-    if fmt in ("csv", "all"):
-        path = os.path.join(output_dir, "optimization_report.csv")
-        reporter.export_csv(path)
-
-    if fmt == "all":
-        pass
+    if fmt in ("json", "csv", "all"):
+        json_path = os.path.join(output_dir, "optimization_report.json") if fmt in ("json", "all") else None
+        csv_path = os.path.join(output_dir, "optimization_report.csv") if fmt in ("csv", "all") else None
+        try:
+            reporter.export_reports(json_path=json_path, csv_path=csv_path)
+        except FileExistsError as error:
+            sys.stderr.write(f"Error: {error}. Choose another output directory.\n")
+            sys.exit(1)
 
 
 def cmd_simulate(args):

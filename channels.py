@@ -235,7 +235,7 @@ class SEOChannel:
     def _aggregate(self):
         self.keywords = defaultdict(lambda: {
             'positions': [], 'impressions': 0, 'clicks': 0,
-            'volume': 0, 'cpc': 0.0
+            'volume': 0, 'cpc': 0.0, 'days': set(), 'modeled_revenue': 0.0
         })
         for row in self.data:
             k = self.keywords[row['keyword']]
@@ -244,6 +244,8 @@ class SEOChannel:
             k['clicks'] += int(row['clicks'])
             k['volume'] = int(row['search_volume'])
             k['cpc'] = _safe_float(row['cpc'])
+            k['days'].add(row['date'])
+            k['modeled_revenue'] += int(row['clicks']) * k['cpc'] * 0.05
         for k in self.keywords.values():
             k['avg_position'] = sum(k['positions']) / max(len(k['positions']), 1)
             k['ctr'] = k['clicks'] / max(k['impressions'], 1)

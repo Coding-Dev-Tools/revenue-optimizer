@@ -80,8 +80,9 @@ class RevenueOptimizer:
                 days.update(p['days'])
         elif hasattr(channel, 'keywords'):
             for k in channel.keywords.values():
-                total_rev += k['clicks'] * k['cpc'] * 0.05
-                days.add('seo')
+                # SEO is a modeled proxy, normalized across distinct observed days.
+                total_rev += k['modeled_revenue']
+                days.update(k['days'])
         elif hasattr(channel, 'lists'):
             for lst in channel.lists.values():
                 total_rev += lst['revenue']
@@ -101,7 +102,7 @@ class RevenueOptimizer:
         return ChannelSummary(
             channel=ch_type,
             total_revenue=round(total_rev, 2),
-            avg_daily_revenue=round(total_rev / n_days, 2),
+            avg_daily_revenue=total_rev / n_days,
             trend_pct=0.0,
             opportunity_count=len(opps),
             total_potential_gain=round(total_gain, 2),
@@ -166,7 +167,7 @@ class RevenueOptimizer:
 
         selected = self.opportunities[:top_n]
 
-        # Estimate baseline from summaries
+        # Scale the observed-day averages before rounding the modeled monthly result.
         baseline_monthly = sum(s.avg_daily_revenue * 30 for s in self.summaries.values())
         total_gain = sum(o.revenue_gain_monthly for o in selected)
 

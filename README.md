@@ -11,6 +11,8 @@ A Python tool that identifies and optimizes revenue opportunities across multipl
 - **Revenue Simulation**: Projects 6-month revenue impact with ramp-up modeling
 - **Multiple Report Formats**: Console (ASCII charts), JSON, CSV exports
 
+Reports contain model estimates, not realized revenue. Exported opportunity descriptions carry a model label. Each JSON/CSV export also has an adjacent `*.notes.txt` explaining modeled gains, annualization, observed-day baseline and the SEO proxy; keep it with the report when sharing. Existing JSON fields and CSV headers are unchanged. All requested report and notes destinations must be distinct after path normalization. The export checks all requested notes destinations before replacing any report. An existing byte-identical note is left untouched; different content, a link or a directory causes the export to fail before replacing reports. Use another output directory if a notes destination is occupied.
+
 ## Quick Start
 
 ```bash
@@ -68,10 +70,12 @@ python main.py simulate --top 10
 - Content type performance comparison
 
 ### SEO Channel
-- Page 2 keywords (easy push to page 1)
+- Page 2 keywords (potential ranking improvements)
 - High impressions / low CTR keywords
 - High CPC keyword targeting
 - Ranking opportunity identification
+
+SEO baseline is a heuristic clicks × CPC × 0.05 proxy averaged across the distinct observed dates, then scaled to 30 days. It is not measured earnings. Opportunity ranking currently uses the last supplied CPC and search-volume values per keyword, so order input rows chronologically and review assumptions; multiple different values on the same date remain ambiguous. No blended CPC or missing-day estimate is inferred.
 
 ### Competitor Channel
 - Backlink gap analysis
